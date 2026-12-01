@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <cctype>
 #include <string>
@@ -46,16 +46,12 @@
 [[nodiscard]] inline std::string GetUrlQueryParam(const std::string_view url, const std::string_view key)
 {
     const std::string needle = std::string(key) + "=";
-    size_t begin = url.find('?');
-    if (begin == std::string_view::npos)
-    {
-        begin = url.find('#');
-    }
+    size_t begin = url.find_first_of("?#");
     begin = begin == std::string_view::npos ? 0 : begin + 1;
 
     while (begin < url.size())
     {
-        const size_t end = url.find_first_of("&#", begin);
+        const size_t end = url.find_first_of("?&#", begin);
         const std::string_view item = url.substr(begin, end == std::string_view::npos ? url.size() - begin : end - begin);
         if (item.starts_with(needle))
         {
@@ -66,6 +62,23 @@
             break;
         }
         begin = end + 1;
+    }
+    return {};
+}
+
+[[nodiscard]] inline std::string ExtractRawUrlParam(const std::string_view url, const std::string_view key)
+{
+    const std::string needle = std::string(key) + "=";
+    size_t pos = 0;
+    while ((pos = url.find(needle, pos)) != std::string_view::npos)
+    {
+        if (pos == 0 || url[pos - 1] == '?' || url[pos - 1] == '&' || url[pos - 1] == '#')
+        {
+            const size_t start = pos + needle.size();
+            const size_t end = url.find_first_of("&#", start);
+            return std::string(url.substr(start, end == std::string_view::npos ? url.size() - start : end - start));
+        }
+        pos += needle.size();
     }
     return {};
 }

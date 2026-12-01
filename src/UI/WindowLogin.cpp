@@ -1,4 +1,4 @@
-﻿#include "WindowLogin.h"
+#include "WindowLogin.h"
 
 #include <thread>
 #include <ranges>
@@ -527,9 +527,9 @@ void WindowLogin::StartQRCodeLogin()
         QRCodeQImage.fill(255);
         QRCodelabel->setText("二维码加载中");
         AllowDrawQRCode.store(false);
-        const std::string qrcodeString{ GetLoginQrcodeUrl() };
-        ticket = GetLoginQrcodeTicket();
-        if (qrcodeString.empty() || ticket.empty())
+        const auto [ret, loginTicket, qrcodeString] = GetLoginQrcodeUrl();
+        ticket = loginTicket;
+        if (ret != 0 || qrcodeString.empty() || ticket.empty())
         {
             emit QrcodeLoginResult(false);
             return;
@@ -547,23 +547,24 @@ void WindowLogin::StartQRCodeLogin()
 
 void WindowLogin::CheckQRCodeLoginState()
 {
-    switch (auto result{ GetQRCodeState(ticket) }; result.StateType)
+    auto [state, uid, mid, stoken] = GetQRCodeState(ticket);
+    switch (state)
     {
-    case result.Init:
+    case LoginQRCodeState::Created:
     {
     }
     break;
-    case result.Scanned:
+    case LoginQRCodeState::Scanned:
     {
         QRCodelabel->setText("正在登录\n\n请在手机上点击「确认登录」");
     }
     break;
-    case result.Confirmed:
+    case LoginQRCodeState::Confirmed:
     {
-        if (!result.uid.empty() && !result.token.empty() && !result.mid.empty())
+        if (!uid.empty() && !stoken.empty() && !mid.empty())
         {
-            std::string name{ getMysUserName(result.uid) };
-            emit AddUserInfo(name, result.token, result.uid, result.mid, "官服");
+            std::string name{ getMysUserName(uid) };
+            emit AddUserInfo(name, stoken, uid, mid, "官服");
             QRCodelabel->setText("登录成功！");
             emit QrcodeLoginResult(true);
         }
@@ -574,7 +575,7 @@ void WindowLogin::CheckQRCodeLoginState()
         return;
     }
     break;
-    case result.Expired:
+    case LoginQRCodeState::Expired:
     {
         emit QrcodeLoginResult(false);
         return;

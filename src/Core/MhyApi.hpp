@@ -1,14 +1,19 @@
-﻿#pragma once
+#pragma once
 
-#include <string>
-#include <string_view>
+#include <algorithm>
+#include <cctype>
 #include <format>
+#include <map>
+#include <optional>
 #include <random>
 #include <sstream>
-#include <optional>
+#include <string>
+#include <string_view>
 #include <tuple>
+#include <unordered_map>
 
 #include <Json.h>
+#include <nlohmann/json.hpp>
 
 #include "Common.h"
 #include "HttpClient.h"
@@ -34,7 +39,11 @@ constinit const std::string_view mihoyobbs_salt_x6{ "t0qEgfub6cvueAPgR5m9aQWWVci
 
 constinit const std::string_view mihoyobbs_version{ "2.75.2" };
 
-static const std::string device_id{ CreateUUID::CreateUUID4() };
+inline const std::string& get_device_id()
+{
+    static const std::string device_id{ CreateUUID::CreateUUID4() };
+    return device_id;
+}
 
 [[nodiscard]] inline std::string DataSignAlgorithmVersionGen1()
 {
@@ -62,7 +71,7 @@ inline std::map<std::string, std::string> GetRequestHeader()
         { "x-rpc-app_id", "bll8iq97cem8" },
         { "x-rpc-app_version", "2.76.1" },
         { "x-rpc-client_type", "2" },
-        { "x-rpc-device_id", device_id },
+        { "x-rpc-device_id", get_device_id() },
         { "x-rpc-device_name", "" },
         { "x-rpc-game_biz", "bbs_cn" },
         { "x-rpc-sdk_version", "2.16.0" }
@@ -71,122 +80,133 @@ inline std::map<std::string, std::string> GetRequestHeader()
     return header;
 }
 
-static GameType loginType{ GameType::TearsOfThemis };
-static std::string loginQrcodeTicket{};
-
 inline std::map<std::string, std::string> GetPassportQRCodeHeader(const std::string_view appId)
 {
     return {
         { "Content-Type", "application/json" },
         { "x-rpc-app_id", std::string(appId) },
-        { "x-rpc-device_id", device_id }
+        { "x-rpc-device_id", get_device_id() }
     };
 }
 
-inline std::string GetLoginQrcodeUrl(const GameType type = loginType)
+inline std::tuple<int, std::string, std::string> GetLoginQrcodeUrl()
 {
-    (void)type;
     HttpClient h;
     std::string res;
-    loginQrcodeTicket.clear();
     if (!h.PostRequest(res, mhy_passport_create_qr_login, "", GetPassportQRCodeHeader("dw9y09jqjpxc")))
     {
-        return {};
+        return { -1, {}, {} };
     }
 
-    json::Json j;
-    j.parse(res);
-    if (static_cast<int>(j["retcode"]) != 0)
+    const auto j = nlohmann::json::parse(res, nullptr, false);
+    if (j.is_discarded() || !j.is_object())
     {
-        return {};
+        return { -1, {}, {} };
     }
 
-    loginQrcodeTicket = static_cast<std::string>(j["data"]["ticket"]);
-    std::string qrcodeUrl{ static_cast<std::string>(j["data"]["url"]) };
-    replace0026WithAmpersand(qrcodeUrl);
-    return qrcodeUrl;
-}
-
-inline const std::string& GetLoginQrcodeTicket()
-{
-    return loginQrcodeTicket;
-}
-
-inline auto GetQRCodeState(
-    const std::string_view ticket,
-    const GameType type = loginType)
-{
-    (void)type;
-    struct
+    const int retcode = j.value("retcode", -1);
+    if (retcode != 0 || !j.contains("data") || !j["data"].is_object())
     {
-        enum
-        {
-            Init = 0,
-            Scanned = 1,
-            Confirmed = 2,
-            Expired = 3
-        } StateType{ Expired };
-        int retcode{};
-        std::string uid{};
-        std::string token{};
-        std::string mid{};
-    } result{};
+        return { retcode != 0 ? retcode : -1, {}, {} };
+    }
 
+    const auto& data = j["data"];
+    if (!data.contains("ticket") || !data["ticket"].is_string() ||
+        !data.contains("url") || !data["url"].is_string())
+    {
+        return { -1, {}, {} };
+    }
+
+    return { 0, data["ticket"].get<std::string>(), data["url"].get<std::string>() };
+}
+
+inline std::tuple<LoginQRCodeState, std::string, std::string, std::string> GetQRCodeState(const std::string_view ticket)
+{
     if (ticket.empty())
     {
-        return result;
+        return { LoginQRCodeState::Expired, {}, {}, {} };
     }
 
     HttpClient h;
     std::string res;
-    const std::string body{ std::format(R"({{"ticket":"{}"}})", ticket) };
+    const std::string body{ nlohmann::json{ { "ticket", std::string(ticket) } }.dump() };
     if (!h.PostRequest(res, mhy_passport_query_qr_login_status, body, GetPassportQRCodeHeader("dw9y09jqjpxc")))
     {
-        return result;
+        return { LoginQRCodeState::Expired, {}, {}, {} };
     }
 
-    json::Json j;
-    j.parse(res);
-    result.retcode = static_cast<int>(j["retcode"]);
-    if (result.retcode != 0)
+    const auto data = nlohmann::json::parse(res, nullptr, false);
+    if (data.is_discarded() || !data.is_object() || data.value("retcode", -1) != 0)
     {
-        return result;
+        return { LoginQRCodeState::Expired, {}, {}, {} };
+    }
+    if (!data.contains("data") || !data["data"].is_object())
+    {
+        return { LoginQRCodeState::Expired, {}, {}, {} };
     }
 
-    const std::string status{ static_cast<std::string>(j["data"]["status"]) };
-    if (status == "Created" || status == "Init")
+    static const std::unordered_map<std::string, LoginQRCodeState> stateMap{
+        { "Created", LoginQRCodeState::Created },
+        { "Init", LoginQRCodeState::Created },
+        { "Scanned", LoginQRCodeState::Scanned },
+        { "Confirmed", LoginQRCodeState::Confirmed },
+    };
+
+    const auto& d = data["data"];
+    if (!d.contains("status") || !d["status"].is_string())
     {
-        result.StateType = result.Init;
+        return { LoginQRCodeState::Expired, {}, {}, {} };
     }
-    else if (status == "Scanned")
+
+    const auto it = stateMap.find(d["status"].get<std::string>());
+    if (it == stateMap.end())
     {
-        result.StateType = result.Scanned;
+        return { LoginQRCodeState::Expired, {}, {}, {} };
     }
-    else if (status == "Confirmed")
+
+    if (it->second == LoginQRCodeState::Confirmed)
     {
-        result.token = static_cast<std::string>(j["data"]["tokens"][0]["token"]);
-        result.mid = static_cast<std::string>(j["data"]["user_info"]["mid"]);
-        result.uid = static_cast<std::string>(j["data"]["user_info"]["aid"]);
-        result.StateType = result.Confirmed;
+        if (!d.contains("tokens") || !d["tokens"].is_array() || d["tokens"].empty() ||
+            !d["tokens"][0].is_object() || !d["tokens"][0].contains("token") || !d["tokens"][0]["token"].is_string() ||
+            !d.contains("user_info") || !d["user_info"].is_object() ||
+            !d["user_info"].contains("aid") || !d["user_info"]["aid"].is_string() ||
+            !d["user_info"].contains("mid") || !d["user_info"]["mid"].is_string())
+        {
+            return { LoginQRCodeState::Expired, {}, {}, {} };
+        }
+        const auto stoken = d["tokens"][0]["token"].get<std::string>();
+        const auto uid = d["user_info"]["aid"].get<std::string>();
+        const auto mid = d["user_info"]["mid"].get<std::string>();
+        return { LoginQRCodeState::Confirmed, uid, mid, stoken };
     }
-    return result;
+
+    return { it->second, {}, {}, {} };
 }
 
 inline std::string getMysUserName(const std::string_view uid)
 {
     std::string re;
     HttpClient h;
-    h.GetRequest(re, std::format("{}?uid={}", mhy_mys_uesrinfo, uid).c_str());
-    json::Json j;
-    j.parse(re);
-    re = j["data"]["user_info"]["nickname"];
-    return re;
+    const std::string url{ std::format("{}?uid={}", mhy_mys_uesrinfo, uid) };
+    if (!h.GetRequest(re, url.c_str()))
+    {
+        return {};
+    }
+    const auto j = nlohmann::json::parse(re, nullptr, false);
+    if (j.is_discarded() || !j.is_object() ||
+        !j.contains("data") || !j["data"].is_object() ||
+        !j["data"].contains("user_info") || !j["data"]["user_info"].is_object() ||
+        !j["data"]["user_info"].contains("nickname") || !j["data"]["user_info"]["nickname"].is_string())
+    {
+        return {};
+    }
+    return j["data"]["user_info"]["nickname"].get<std::string>();
 }
 
 inline auto getStokenByGameToken(const std::string_view uid, const std::string_view game_token)
     -> std::optional<std::tuple<std::string, std::string>>
 {
-    static std::map<std::string, std::string> headers = {
+    static const std::map<std::string, std::string> headers = {
         { "x-rpc-app_id", "bll8iq97cem8" },
         { "Referer", "https://app.mihoyo.com" },
         { "User-Agent", "Mozilla/5.0 (Linux; Android 12; LIO-AN00 Build/TKQ1.220829.002; wv) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -194,26 +214,41 @@ inline auto getStokenByGameToken(const std::string_view uid, const std::string_v
     };
     std::string re;
     HttpClient h;
-    h.PostRequest(re, mhy_takumi_game_token_stoken,
-                  std::format("{{\"account_id\":{},\"game_token\":\"{}\"}}", uid, game_token),
-                  headers);
-    re = UTF8_To_string(re);
-    json::Json j;
-    j.parse(re);
-    if (static_cast<int>(j["retcode"]) == 0)
-    {
-        return std::make_optional(std::make_tuple(std::move(static_cast<std::string>(j["data"]["user_info"]["mid"])),
-                                                  std::move(static_cast<std::string>(j["data"]["token"]["token"]))));
-    }
-    else
+    if (!h.PostRequest(re, mhy_takumi_game_token_stoken,
+                       std::format("{{\"account_id\":{},\"game_token\":\"{}\"}}", uid, game_token),
+                       headers))
     {
         return std::nullopt;
     }
+    const auto j = nlohmann::json::parse(re, nullptr, false);
+    if (!j.is_discarded() && j.is_object() && j.value("retcode", -1) == 0 &&
+        j.contains("data") && j["data"].is_object() &&
+        j["data"].contains("user_info") && j["data"]["user_info"].is_object() &&
+        j["data"]["user_info"].contains("mid") && j["data"]["user_info"]["mid"].is_string() &&
+        j["data"].contains("token") && j["data"]["token"].is_object() &&
+        j["data"]["token"].contains("token") && j["data"]["token"]["token"].is_string())
+    {
+        return std::make_optional(std::make_tuple(
+            j["data"]["user_info"]["mid"].get<std::string>(),
+            j["data"]["token"]["token"].get<std::string>()));
+    }
+    return std::nullopt;
 }
 
 inline auto GetGameTokenByStoken(const std::string_view stoken, const std::string_view mid)
     -> std::optional<std::string>
 {
+    auto parseGameToken = [](const std::string& response) -> std::optional<std::string> {
+        const auto j = nlohmann::json::parse(response, nullptr, false);
+        if (!j.is_discarded() && j.is_object() && j.value("retcode", -1) == 0 &&
+            j.contains("data") && j["data"].is_object() &&
+            j["data"].contains("game_token") && j["data"]["game_token"].is_string())
+        {
+            return j["data"]["game_token"].get<std::string>();
+        }
+        return std::nullopt;
+    };
+
     auto requestByCookie = [&](const std::string_view tokenName) -> std::optional<std::string> {
         HttpClient client;
         std::string response;
@@ -224,13 +259,7 @@ inline auto GetGameTokenByStoken(const std::string_view stoken, const std::strin
         {
             return std::nullopt;
         }
-        json::Json j;
-        j.parse(UTF8_To_string(response));
-        if (static_cast<int>(j["retcode"]) == 0)
-        {
-            return std::make_optional(static_cast<std::string>(j["data"]["game_token"]));
-        }
-        return std::nullopt;
+        return parseGameToken(response);
     };
 
     if (stoken.starts_with("v2_"))
@@ -247,26 +276,21 @@ inline auto GetGameTokenByStoken(const std::string_view stoken, const std::strin
 
     HttpClient client;
     std::map<std::string, std::string> params{
-        { "stoken", stoken.data() },
-        { "mid", mid.data() },
+        { "stoken", std::string(stoken) },
+        { "mid", std::string(mid) },
     };
     std::string response;
-    if (!client.GetRequest(response, std::format("{}?{}", mhy_takumi_game_token, HttpClient::MapToQueryString(params)).c_str()))
+    const std::string url{ std::format("{}?{}", mhy_takumi_game_token, HttpClient::MapToQueryString(params)) };
+    if (!client.GetRequest(response, url.c_str()))
     {
         return std::nullopt;
     }
-    json::Json j;
-    j.parse(UTF8_To_string(response));
-    if (static_cast<int>(j["retcode"]) == 0)
-    {
-        return std::make_optional(static_cast<std::string>(j["data"]["game_token"]));
-    }
-    return std::nullopt;
+    return parseGameToken(response);
 }
 
-inline bool CheckStokenValid(const std::string_view stoken, const std::string_view mid)
+inline bool CheckStokenValid(const std::string_view stoken, const std::string_view mid, const std::string_view uid)
 {
-    if (stoken.empty() || mid.empty())
+    if (stoken.empty() || mid.empty() || uid.empty())
     {
         return false;
     }
@@ -274,16 +298,20 @@ inline bool CheckStokenValid(const std::string_view stoken, const std::string_vi
     HttpClient client;
     std::string response;
     const std::map<std::string, std::string> headers{
-        { "Accept", "application/json" },
-        { "Cookie", "stoken=" + std::string(stoken) + ";mid=" + std::string(mid) }
+        { "Cookie", "stuid=" + std::string(uid) + ";stoken=" + std::string(stoken) + ";mid=" + std::string(mid) }
     };
-    if (!client.GetRequest(response, mhy_takumi_cookie_account_info, headers))
+    const std::string url{ std::format("{}?action_type=game_role", mhy_takumi_action_ticket_stoken) };
+    if (!client.GetRequest(response, url.c_str(), headers))
     {
         return false;
     }
-    json::Json j;
-    j.parse(UTF8_To_string(response));
-    return static_cast<int>(j["retcode"]) == 0;
+
+    const auto j = nlohmann::json::parse(response, nullptr, false);
+    if (j.is_discarded() || !j.is_object())
+    {
+        return false;
+    }
+    return j.value("retcode", -1) == 0;
 }
 
 inline std::string Encrypt(const std::string_view source)
@@ -296,7 +324,8 @@ inline std::string Encrypt(const std::string_view source)
         "CgGs52bFoYMtyi+xEQIDAQAB\n"
         "-----END PUBLIC KEY-----"
     };
-    return rsaEncrypt(source.data(), PublicKey);
+    const std::string sourceStr{ source };
+    return rsaEncrypt(sourceStr.c_str(), PublicKey);
 }
 
 inline auto CreateLoginCaptcha(const std::string_view mobile, const std::string_view aigis = "")
@@ -310,29 +339,56 @@ inline auto CreateLoginCaptcha(const std::string_view mobile, const std::string_
         std::string gt{};
         std::string challenge{};
     } GeetestData;
-    const std::string RequestBody{ std::format(R"({{"area_code":"{}","mobile":"{}"}})", Encrypt("+86"), Encrypt(mobile)) };
+    const std::string RequestBody{ nlohmann::json{
+        { "area_code", Encrypt("+86") },
+        { "mobile", Encrypt(mobile) } }
+                                       .dump() };
     std::map<std::string, std::string> headers{ GetRequestHeader() };
     headers["DS"] = DataSignAlgorithmVersionGen2(RequestBody, "");
     if (!aigis.empty())
     {
-        headers["X-Rpc-Aigis"] = aigis;
+        headers["X-Rpc-Aigis"] = std::string(aigis);
     }
     HttpClient h;
     std::string s;
-    h.PostRequest(s, mhy_passport_account_verifier, RequestBody, headers, true);
-    //std::cout << s << std::endl;
-    std::string bodystr{};
-    if (size_t startPos = s.find_last_of("\n"); startPos != std::string::npos)
+    if (!h.PostRequest(s, mhy_passport_account_verifier, RequestBody, headers, true))
     {
-        bodystr = s.substr(startPos + 1, bodystr.size() - startPos);
+        GeetestData.retcode = -1;
+        return GeetestData;
     }
-    json::Json body{};
-    body.parse(bodystr);
-    GeetestData.retcode = body["retcode"];
+
+    std::string headerPart{};
+    std::string bodystr{ s };
+    if (const size_t pos = s.rfind("\r\n\r\n"); pos != std::string::npos)
+    {
+        headerPart = s.substr(0, pos);
+        bodystr = s.substr(pos + 4);
+    }
+    else if (const size_t pos2 = s.rfind("\n\n"); pos2 != std::string::npos)
+    {
+        headerPart = s.substr(0, pos2);
+        bodystr = s.substr(pos2 + 2);
+    }
+    else if (const size_t pos3 = s.find_last_of('\n'); pos3 != std::string::npos)
+    {
+        headerPart = s.substr(0, pos3);
+        bodystr = s.substr(pos3 + 1);
+    }
+
+    const auto body = nlohmann::json::parse(bodystr, nullptr, false);
+    if (body.is_discarded() || !body.is_object())
+    {
+        GeetestData.retcode = -1;
+        return GeetestData;
+    }
+    GeetestData.retcode = body.value("retcode", -1);
     if (GeetestData.retcode == 0)
     {
-        GeetestData.retcode = body["retcode"];
-        GeetestData.action_type = body["data"]["action_type"];
+        if (body.contains("data") && body["data"].is_object() &&
+            body["data"].contains("action_type") && body["data"]["action_type"].is_string())
+        {
+            GeetestData.action_type = body["data"]["action_type"].get<std::string>();
+        }
     }
     else if (GeetestData.retcode == -3006)
     {
@@ -340,28 +396,40 @@ inline auto CreateLoginCaptcha(const std::string_view mobile, const std::string_
     }
     else if (GeetestData.retcode == -3101)
     {
-        constexpr std::string_view headerKey{ "X-Rpc-Aigis: " };
-        std::string Aigis;
-        if (size_t startPos = s.find(headerKey); startPos != std::string::npos)
+        std::string lowerHeaders{ headerPart };
+        std::transform(lowerHeaders.begin(), lowerHeaders.end(), lowerHeaders.begin(),
+                       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        constexpr std::string_view headerKey{ "x-rpc-aigis:" };
+        if (size_t startPos = lowerHeaders.find(headerKey); startPos != std::string::npos)
         {
             startPos += headerKey.length();
-            size_t endPos = s.find("\n", startPos);
-            Aigis = s.substr(startPos, endPos - startPos);
+            while (startPos < headerPart.size() && (headerPart[startPos] == ' ' || headerPart[startPos] == '\t'))
+            {
+                ++startPos;
+            }
+            size_t endPos = headerPart.find('\n', startPos);
+            if (endPos == std::string::npos)
+            {
+                endPos = headerPart.size();
+            }
+            if (endPos > startPos && headerPart[endPos - 1] == '\r')
+            {
+                --endPos;
+            }
+            const std::string aigisHeader = headerPart.substr(startPos, endPos - startPos);
+            const auto j1 = nlohmann::json::parse(aigisHeader, nullptr, false);
+            if (!j1.is_discarded() && j1.is_object() && j1.contains("data") && j1["data"].is_string())
+            {
+                const auto j2 = nlohmann::json::parse(j1["data"].get<std::string>(), nullptr, false);
+                if (!j2.is_discarded() && j2.is_object())
+                {
+                    GeetestData.session_id = j1.value("session_id", std::string{});
+                    GeetestData.mmt_type = j1.value("mmt_type", 0);
+                    GeetestData.gt = j2.value("gt", std::string{});
+                    GeetestData.challenge = j2.value("challenge", std::string{});
+                }
+            }
         }
-        json::Json j1{};
-        j1.parse(Aigis);
-        std::string data{ j1["data"] };
-        data = unescapeString(data);
-        json::Json j2{};
-        j2.parse(data);
-
-        json::Json body{};
-        body.parse(bodystr);
-        GeetestData.retcode = body["retcode"];
-        GeetestData.session_id = j1["session_id"];
-        GeetestData.mmt_type = j1["mmt_type"];
-        GeetestData.gt = j2["gt"];
-        GeetestData.challenge = j2["challenge"];
     }
     return GeetestData;
 }
@@ -378,29 +446,48 @@ inline auto LoginByMobileCaptcha(const std::string_view actionType, const std::s
             std::string mid{};
         } data;
     } result;
-    const std::string RequestBody{ std::format(R"({{"area_code":"{}","action_type":"{}","captcha":"{}","mobile":"{}"}})", Encrypt("+86"), actionType, captcha, Encrypt(mobile)) };
+    const std::string RequestBody{ nlohmann::json{
+        { "area_code", Encrypt("+86") },
+        { "action_type", std::string(actionType) },
+        { "captcha", std::string(captcha) },
+        { "mobile", Encrypt(mobile) } }
+                                       .dump() };
     std::map<std::string, std::string> headers{ GetRequestHeader() };
     headers["DS"] = DataSignAlgorithmVersionGen2(RequestBody, "");
     if (!aigis.empty())
     {
-        headers["X-Rpc-Aigis"] = aigis;
+        headers["X-Rpc-Aigis"] = std::string(aigis);
     }
     HttpClient h;
     std::string s;
-    h.PostRequest(s, URL_LoginByMobileCaptcha, RequestBody, headers);
-    //std::cout << s << std::endl;
-    json::Json j{};
-    j.parse(s);
-    result.retcode = j["retcode"];
+    if (!h.PostRequest(s, URL_LoginByMobileCaptcha, RequestBody, headers))
+    {
+        result.retcode = -1;
+        return result;
+    }
+    const auto j = nlohmann::json::parse(s, nullptr, false);
+    if (j.is_discarded() || !j.is_object())
+    {
+        result.retcode = -1;
+        return result;
+    }
+    result.retcode = j.value("retcode", -1);
     if (result.retcode == -3205)
     {
         return result;
     }
-    else if (result.retcode == 0)
+    else if (result.retcode == 0 && j.contains("data") && j["data"].is_object())
     {
-        result.data.V2Token = j["data"]["token"]["token"];
-        result.data.aid = j["data"]["user_info"]["aid"];
-        result.data.mid = j["data"]["user_info"]["mid"];
+        const auto& d = j["data"];
+        if (d.contains("token") && d["token"].is_object() && d["token"].contains("token") && d["token"]["token"].is_string())
+        {
+            result.data.V2Token = d["token"]["token"].get<std::string>();
+        }
+        if (d.contains("user_info") && d["user_info"].is_object())
+        {
+            result.data.aid = d["user_info"].value("aid", std::string{});
+            result.data.mid = d["user_info"].value("mid", std::string{});
+        }
     }
     return result;
 }
@@ -412,60 +499,91 @@ inline std::string PandaScanQRCode(const std::string_view url, const std::string
         return {};
     }
 
-    const std::string body{ std::format(
-        R"({{"passport_app_id":"bll8iq97cem8","ticket":"{}","app_id":{},"device":"{}","ts":{}}})",
-        ticket,
-        static_cast<int>(gameType),
-        device_id,
-        GetUnixTimeStampSeconds()) };
+    const std::string body{ nlohmann::json{
+        { "passport_app_id", "bll8iq97cem8" },
+        { "ticket", std::string(ticket) },
+        { "app_id", static_cast<int>(gameType) },
+        { "device", get_device_id() },
+        { "ts", GetUnixTimeStampSeconds() } }
+                                .dump() };
     std::string response;
     HttpClient client;
-    if (!client.PostRequest(response, url.data(), body, GetPassportQRCodeHeader("bll8iq97cem8")))
+    const std::string urlStr{ url };
+    if (!client.PostRequest(response, urlStr.c_str(), body, GetPassportQRCodeHeader("bll8iq97cem8")))
     {
         return {};
     }
 
-    json::Json j;
-    j.parse(response);
-    if (static_cast<int>(j["retcode"]) != 0)
+    const auto j = nlohmann::json::parse(response, nullptr, false);
+    if (j.is_discarded() || !j.is_object() || j.value("retcode", -1) != 0)
     {
         return {};
     }
-    std::string passportQrUrl{ static_cast<std::string>(j["data"]["passport_qr_url"]) };
-    replace0026WithAmpersand(passportQrUrl);
-    return passportQrUrl;
+    if (!j.contains("data") || !j["data"].is_object())
+    {
+        return {};
+    }
+    const auto& d = j["data"];
+    if (d.contains("passport_qr_url") && d["passport_qr_url"].is_string())
+    {
+        return d["passport_qr_url"].get<std::string>();
+    }
+    return {};
 }
 
-inline bool PassportQRCodeLogin(
-    const std::string_view qrCode,
-    const std::string_view stoken,
-    const std::string_view mid,
-    const bool confirm)
+enum class QRLoginAction
 {
-    const std::string ticket{ GetUrlQueryParam(qrCode, "tk") };
-    const std::string tokenTypes{ GetUrlQueryParam(qrCode, "token_types") };
-    if (ticket.empty() || tokenTypes.empty() || stoken.empty() || mid.empty())
+    Scan,
+    Confirm
+};
+
+template<QRLoginAction Action>
+inline bool QRCodeLogin(const std::string_view stoken,
+                        const std::string_view mid,
+                        const std::string_view passportUrl)
+{
+    const std::string tk{ ExtractRawUrlParam(passportUrl, "tk") };
+    const std::string tokenTypes{ ExtractRawUrlParam(passportUrl, "token_types") };
+    if (tk.empty() || tokenTypes.empty() || stoken.empty() || mid.empty())
     {
         return false;
     }
 
-    const std::string body{ std::format(
-        R"({{"ticket":"{}","token_types":["{}"]}})",
-        ticket,
-        tokenTypes) };
+    const std::string body{
+        nlohmann::json{
+            { "ticket", tk },
+            { "token_types", nlohmann::json::array({ tokenTypes }) } }
+            .dump()
+    };
+
     auto headers{ GetPassportQRCodeHeader("bll8iq97cem8") };
     headers["Cookie"] = "stoken=" + std::string(stoken) + ";mid=" + std::string(mid);
 
+    constexpr const char* url =
+        []() constexpr {
+            if constexpr (Action == QRLoginAction::Scan)
+            {
+                return mhy_passport_scan_qr_login;
+            }
+            else
+            {
+                return mhy_passport_confirm_qr_login;
+            }
+        }();
+
     std::string response;
     HttpClient client;
-    const char* url = confirm ? mhy_passport_confirm_qr_login : mhy_passport_scan_qr_login;
     if (!client.PostRequest(response, url, body, headers))
     {
         return false;
     }
-    json::Json j;
-    j.parse(response);
-    return static_cast<int>(j["retcode"]) == 0;
+
+    const auto j = nlohmann::json::parse(response, nullptr, false);
+    if (j.is_discarded() || !j.is_object())
+    {
+        return false;
+    }
+    return j.value("retcode", -1) == 0;
 }
 
 inline bool ScanPassportQRLogin(
@@ -473,7 +591,7 @@ inline bool ScanPassportQRLogin(
     const std::string_view stoken,
     const std::string_view mid)
 {
-    return PassportQRCodeLogin(qrCode, stoken, mid, false);
+    return QRCodeLogin<QRLoginAction::Scan>(stoken, mid, qrCode);
 }
 
 inline bool ConfirmPassportQRLogin(
@@ -481,7 +599,7 @@ inline bool ConfirmPassportQRLogin(
     const std::string_view stoken,
     const std::string_view mid)
 {
-    return PassportQRCodeLogin(qrCode, stoken, mid, true);
+    return QRCodeLogin<QRLoginAction::Confirm>(stoken, mid, qrCode);
 }
 
 // Kept for source compatibility with integrations that still call the old helper.
@@ -493,18 +611,27 @@ inline bool ScanQRLogin(const std::string_view url, const std::string_view ticke
 inline bool ConfirmQRLogin(const std::string_view url, const std::string_view uid, const std::string_view gameToken, const std::string_view ticket, GameType gameType)
 {
     std::string response;
-    json::Json payload;
-    payload["proto"] = "Account";
-    payload["raw"] = std::format(R"({{\"uid\":\"{}\",\"token\":\"{}\"}})", uid, gameToken);
-    json::Json data;
-    data["app_id"] = static_cast<int>(gameType);
-    data["device"] = device_id;
-    data["payload"] = payload;
-    data["ticket"] = ticket.data();
+    const nlohmann::json payload{
+        { "proto", "Account" },
+        { "raw", nlohmann::json{ { "uid", std::string(uid) }, { "token", std::string(gameToken) } }.dump() }
+    };
+    const nlohmann::json data{
+        { "app_id", static_cast<int>(gameType) },
+        { "device", get_device_id() },
+        { "payload", payload },
+        { "ticket", std::string(ticket) }
+    };
     HttpClient client;
-    client.PostRequest(response, url.data(), data.str());
-    json::Json j;
-    j.parse(response);
-    return static_cast<int>(j["retcode"]) == 0;
+    const std::string urlStr{ url };
+    if (!client.PostRequest(response, urlStr.c_str(), data.dump()))
+    {
+        return false;
+    }
+    const auto j = nlohmann::json::parse(response, nullptr, false);
+    if (j.is_discarded() || !j.is_object())
+    {
+        return false;
+    }
+    return j.value("retcode", -1) == 0;
 }
 

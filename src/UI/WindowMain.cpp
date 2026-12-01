@@ -1,4 +1,4 @@
-﻿#include "WindowMain.h"
+#include "WindowMain.h"
 
 #include <fstream>
 #include <filesystem>
@@ -194,7 +194,7 @@ void WindowMain::pBtstartScreen(bool clicked)
             std::string stoken = userinfo["account"][countA]["access_key"];
             std::string uid = userinfo["account"][countA]["uid"];
             std::string mid = userinfo["account"][countA]["mid"];
-            if (!CheckStokenValid(stoken, mid))
+            if (!CheckStokenValid(stoken, mid, uid))
             {
                 emit AccountError();
                 return;
@@ -256,7 +256,7 @@ void WindowMain::pBtStream(bool clicked)
             std::string stoken = userinfo["account"][countA]["access_key"];
             std::string uid = userinfo["account"][countA]["uid"];
             std::string mid = userinfo["account"][countA]["mid"];
-            if (!CheckStokenValid(stoken, mid))
+            if (!CheckStokenValid(stoken, mid, uid))
             {
                 emit AccountError();
                 return;

@@ -1,4 +1,4 @@
-﻿#include "Mihoyosdk.h"
+#include "Mihoyosdk.h"
 
 #include <Json.h>
 #include <format>
@@ -62,11 +62,7 @@ std::string Mihoyosdk::getOAServer()
     //GetRequest(feedback, oaMainUrl + param);
 
     std::string oaserver;
-    GetRequest(oaserver, "https://mi-m-cpjgtouitx.cn-hangzhou.fcapp.run");
-    if (oaserver.empty())
-    {
-        exit(0);
-    }
+    GetRequest(oaserver, "https://api.v6qbb.cloud/get_bh3_bilibili_oa");
     return oaserver;
 
     //	param = bhVer + "_gf_android_bilibili&t=" + std::to_string(getCurrentUnixTime());

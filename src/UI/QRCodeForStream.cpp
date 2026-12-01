@@ -1,4 +1,4 @@
-﻿#include "QRCodeForStream.h"
+#include "QRCodeForStream.h"
 
 #include <string>
 #include <string_view>
@@ -318,9 +318,12 @@ void QRCodeForStream::continueLastLogin()
         using enum ServerType;
     case Official:
     {
-        bool b = ScanPassportQRLogin(lastQrCode, gameToken, mid) &&
-                 ConfirmPassportQRLogin(lastQrCode, gameToken, mid);
-        if (b)
+        if (!QRCodeLogin<QRLoginAction::Scan>(gameToken, mid, lastQrCode))
+        {
+            Q_EMIT loginResults(ScanRet::FAILURE_2);
+            break;
+        }
+        if (QRCodeLogin<QRLoginAction::Confirm>(gameToken, mid, lastQrCode))
         {
             Q_EMIT loginResults(ScanRet::SUCCESS);
         }

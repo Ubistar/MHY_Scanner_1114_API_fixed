@@ -1,5 +1,6 @@
-﻿#pragma once
+#pragma once
 
+#include <cstdint>
 #include <string_view>
 
 enum class ServerType : uint8_t
@@ -36,6 +37,14 @@ enum class ScanRet
     STREAMERROR = 6
 };
 
+enum class LoginQRCodeState : uint8_t
+{
+    Created = 0,
+    Scanned = 1,
+    Confirmed = 2,
+    Expired = 3
+};
+
 constexpr const char* game_bili_userinfo{ "https://line1-sdk-center-login-sh.biligame.net/api/client/user.info" };
 constexpr const char* game_bili_start_captcha{ "https://line1-sdk-center-login-sh.biligame.net/api/client/start_captcha" };
 constexpr const char* game_bili_login{ "https://line1-sdk-center-login-sh.biligame.net/api/client/login" };
@@ -61,7 +70,7 @@ constexpr const char* mhy_nap_cn_qrcode_confirm{ "https://api-sdk.mihoyo.com/nap
 constexpr const char* mhy_takumi_multi_token_by_login_ticket{ "https://api-takumi.mihoyo.com/auth/api/getMultiTokenByLoginTicket" };
 constexpr const char* mhy_takumi_game_token{ "https://api-takumi.mihoyo.com/auth/api/getGameToken" };
 constexpr const char* mhy_takumi_game_token_stoken{ "https://api-takumi.mihoyo.com/account/ma-cn-session/app/getTokenByGameToken" };
-constexpr const char* mhy_takumi_cookie_account_info{ "https://api-takumi.mihoyo.com/auth/api/getCookieAccountInfoBySToken" };
+constexpr const char* mhy_takumi_action_ticket_stoken{ "https://api-takumi.mihoyo.com/auth/api/getActionTicketBySToken" };
 constexpr const char* mhy_mys_uesrinfo{ "https://bbs-api.miyoushe.com/user/api/getUserFullInfo" };
 constexpr const char* mhy_hk4e_qrcode_fetch{ "https://hk4e-sdk.mihoyo.com/hk4e_cn/combo/panda/qrcode/fetch" };
 constexpr const char* mhy_hk4e_qrcode_query{ "https://hk4e-sdk.mihoyo.com/hk4e_cn/combo/panda/qrcode/query" };
